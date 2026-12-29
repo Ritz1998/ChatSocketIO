@@ -33,6 +33,8 @@ export function validateEmail(value: string): string | undefined {
 export function validatePassword(value: string): string | undefined {
   if (!value) return "Password is required."
   if (value.length < 8) return "Password must be at least 8 characters."
+  // bcrypt ignores bytes past 72 — the server enforces the same cap.
+  if (value.length > 72) return "Password must be 72 characters or fewer."
   if (!/[a-zA-Z]/.test(value) || !/[0-9]/.test(value))
     return "Password must include a letter and a number."
 }

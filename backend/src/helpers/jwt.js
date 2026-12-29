@@ -32,10 +32,12 @@ const cookieOptions = {
 };
 
 export function setAuthCookie(res, token) {
-  res.cookie(AUTH_COOKIE, token, {
-    ...cookieOptions,
-    maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days, matching JWT_EXPIRES_IN
-  });
+  // Derive the cookie lifetime from the token itself, so changing
+  // JWT_EXPIRES_IN can't leave a cookie that outlives the token it holds.
+  const { exp } = jwt.decode(token) ?? {};
+  const maxAge = exp ? exp * 1000 - Date.now() : 0;
+
+  res.cookie(AUTH_COOKIE, token, { ...cookieOptions, maxAge });
 }
 
 export function clearAuthCookie(res) {

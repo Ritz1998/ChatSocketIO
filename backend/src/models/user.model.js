@@ -4,24 +4,24 @@ const userSchema = new mongoose.Schema(
   {
     name: {
       type: String,
-      required: true,
+      required: [true, "Name is required."],
       trim: true,
-      minlength: 2,
-      maxlength: 50,
+      minlength: [2, "Name must be at least 2 characters."],
+      maxlength: [50, "Name must be 50 characters or fewer."],
     },
     username: {
       type: String,
-      required: true,
+      required: [true, "Username is required."],
       unique: true,
       lowercase: true,
       trim: true,
-      minlength: 3,
-      maxlength: 20,
+      minlength: [3, "Username must be at least 3 characters."],
+      maxlength: [20, "Username must be 20 characters or fewer."],
       match: [/^[a-z0-9_]+$/, "Use letters, numbers and underscores only."],
     },
     email: {
       type: String,
-      required: true,
+      required: [true, "Email is required."],
       unique: true,
       lowercase: true,
       trim: true,
@@ -29,8 +29,11 @@ const userSchema = new mongoose.Schema(
     },
     password: {
       type: String,
-      required: true,
-      minlength: 8,
+      required: [true, "Password is required."],
+      minlength: [8, "Password must be at least 8 characters."],
+      // bcrypt silently ignores anything past 72 bytes, which would make two
+      // different long passwords open the same account.
+      maxlength: [72, "Password must be 72 characters or fewer."],
       select: false,
     },
   },

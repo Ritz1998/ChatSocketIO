@@ -11,8 +11,15 @@ export function errorHandler(err, req, res, next) {
   const status = err.status ?? err.statusCode ?? 500;
   console.error(`[error] ${req.method} ${req.originalUrl}`, err);
 
+  // Internal failures must not describe themselves to the client in production:
+  // driver and library messages leak schema, paths and query details.
+  const message =
+    status >= 500 && !isDev
+      ? "Internal server error"
+      : err.message ?? "Internal server error";
+
   res.status(status).json({
-    error: err.message ?? "Internal server error",
+    error: message,
     ...(isDev ? { stack: err.stack } : {}),
   });
 }
