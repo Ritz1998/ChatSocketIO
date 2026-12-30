@@ -90,9 +90,10 @@ export function SignUpForm() {
         password: values.password,
       })
 
-      // TODO: persist the returned session/token once the API exists.
+      // Signup signs the user in: the server already set the session cookie.
       setStatus("success")
-      setTimeout(() => router.replace("/chat"), 1200)
+      router.refresh()
+      setTimeout(() => router.replace("/chat"), 900)
     } catch (error) {
       setStatus("idle")
 

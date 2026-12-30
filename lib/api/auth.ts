@@ -1,17 +1,12 @@
 /**
- * Auth API client.
+ * Auth API client for the Express backend in ./backend.
  *
- * The real endpoints are not built yet. Until they are, set
- * NEXT_PUBLIC_AUTH_MOCK=true (default) to exercise the loading / success /
- * error states in the UI without a running backend.
- *
- * When the backend is ready: set NEXT_PUBLIC_AUTH_MOCK=false and point
- * NEXT_PUBLIC_API_URL at it. The request/response shapes below are what the
- * forms expect — keep them, or change both sides together.
+ * Every call sends `credentials: "include"` so the browser attaches and stores
+ * the httpOnly session cookie. The token is also returned in the body — keep it
+ * for the Socket.IO handshake, not for authenticating page requests.
  */
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000"
-const USE_MOCK = process.env.NEXT_PUBLIC_AUTH_MOCK !== "false"
 
 export type SignUpPayload = {
   name: string
@@ -53,14 +48,22 @@ export class AuthError extends Error {
   }
 }
 
-async function request<T>(path: string, body: unknown): Promise<T> {
+type RequestOptions = {
+  method?: "GET" | "POST"
+  body?: unknown
+}
+
+export async function request<T>(
+  path: string,
+  { method = "GET", body }: RequestOptions = {}
+): Promise<T> {
   let response: Response
 
   try {
     response = await fetch(`${API_BASE}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      method,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
       credentials: "include",
     })
   } catch {
@@ -72,69 +75,39 @@ async function request<T>(path: string, body: unknown): Promise<T> {
   const data = await response.json().catch(() => null)
 
   if (!response.ok) {
-    throw new AuthError(
-      (data as { error?: string } | null)?.error ?? "Something went wrong.",
-      {
-        status: response.status,
-        fieldErrors: (data as { fieldErrors?: Record<string, string> } | null)
-          ?.fieldErrors,
-      }
-    )
+    const payload = data as {
+      error?: string
+      fieldErrors?: Record<string, string>
+    } | null
+
+    throw new AuthError(payload?.error ?? "Something went wrong.", {
+      status: response.status,
+      fieldErrors: payload?.fieldErrors,
+    })
   }
 
   return data as T
 }
 
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-
-async function mockSignUp(payload: SignUpPayload): Promise<AuthResponse> {
-  await delay(900)
-
-  // Demo failure so the error state is reachable before the API exists.
-  if (payload.username.toLowerCase() === "taken") {
-    throw new AuthError("That username is already in use.", {
-      status: 409,
-      fieldErrors: { username: "That username is already in use." },
-    })
-  }
-
-  return {
-    token: "mock-token",
-    user: {
-      id: "mock-user",
-      name: payload.name,
-      username: payload.username,
-      email: payload.email,
-    },
-  }
+export function signUp(payload: SignUpPayload) {
+  return request<AuthResponse>("/api/auth/signup", {
+    method: "POST",
+    body: payload,
+  })
 }
 
-async function mockSignIn(payload: SignInPayload): Promise<AuthResponse> {
-  await delay(900)
-
-  if (payload.password !== "password123") {
-    throw new AuthError("Incorrect email/username or password.", {
-      status: 401,
-    })
-  }
-
-  return {
-    token: "mock-token",
-    user: {
-      id: "mock-user",
-      name: "Mock User",
-      username: payload.identifier,
-      email: `${payload.identifier}@example.com`,
-    },
-  }
+export function signIn(payload: SignInPayload) {
+  return request<AuthResponse>("/api/auth/signin", {
+    method: "POST",
+    body: payload,
+  })
 }
 
-export function signUp(payload: SignUpPayload): Promise<AuthResponse> {
-  if (USE_MOCK) return mockSignUp(payload)
-  return request<AuthResponse>("/api/auth/signup", payload)
+export function signOut() {
+  return request<{ message: string }>("/api/auth/signout", { method: "POST" })
 }
 
-export function signIn(payload: SignInPayload): Promise<AuthResponse> {
-  if (USE_MOCK) return mockSignIn(payload)
-  return request<AuthResponse>("/api/auth/signin", payload)
+/** The signed-in user, or an AuthError with status 401 when there is none. */
+export function getMe() {
+  return request<{ user: AuthUser }>("/api/auth/me")
 }

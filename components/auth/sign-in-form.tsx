@@ -80,9 +80,12 @@ export function SignInForm() {
         password: values.password,
       })
 
-      // TODO: persist the returned session/token once the API exists.
+      // The session lives in an httpOnly cookie the browser stored for us —
+      // nothing to persist here. refresh() re-runs Server Components so the
+      // new session is visible before we navigate.
       setStatus("success")
-      setTimeout(() => router.replace("/chat"), 900)
+      router.refresh()
+      setTimeout(() => router.replace("/chat"), 600)
     } catch (error) {
       setStatus("idle")
 
