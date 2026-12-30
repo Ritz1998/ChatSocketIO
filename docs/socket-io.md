@@ -180,6 +180,66 @@ One person, many connections: phone, laptop, three tabs. The personal room makes
 
 The alternative — a `Map<userId, socketId>` — breaks immediately, because **`socket.id` changes on every reconnect**. Refresh the page, new id. Any structure keyed by it goes stale silently.
 
+### Deterministic conversation rooms
+
+Two people open the same chat from opposite ends: Grace has `(grace, ada)`, Ada has `(ada, grace)`. Both must derive the **same** room name or they sit in two different rooms.
+
+```js
+export const conversationRoom = (a, b) => `conv:${[a, b].sort().join(":")}`;
+```
+
+Sorting makes the pair order-independent — no lookup, no coordination, no shared state. Verified from both sides:
+
+```
+grace joins ada -> conv:6b34def3…724c:6b34def4…724d
+ada joins grace -> conv:6b34def3…724c:6b34def4…724d   (identical)
+```
+
+**Limits, and the follow-up question an interviewer will ask.** This is 1-to-1 only: there's no stable function of N members that survives joins and leaves. Group chat needs a `Conversation` document with a `participants` array — which you also want once you need a conversation list sorted by last message, or unread counts. The pair id is right until one of those appears, and migrating means replacing one function.
+
+### Never let the client name the room
+
+The single most important authorisation rule for sockets:
+
+```js
+socket.on("conversation:join", ({ room }) => socket.join(room));   // ✗ NEVER
+```
+
+Rooms have **no permissions of their own** — membership *is* the permission. Accept a room name from the client and anyone can join `conv:<alice>:<bob>` and read a conversation they're not part of.
+
+Correct shape: the client names **who it wants to talk to**; the server derives the room from `socket.data.user.id` (authenticated, from the handshake) plus that peer. The caller is a member by construction.
+
+```js
+if (typeof peerId !== "string" || !mongoose.isValidObjectId(peerId))
+  return ack?.({ ok: false, error: "Invalid user id." });
+if (peerId === me.id) return ack?.({ ok: false, error: "Cannot open a chat with yourself." });
+const peer = await User.findById(peerId).select("_id");
+if (!peer) return ack?.({ ok: false, error: "User not found." });
+```
+
+**Event payloads are user input.** `{ peerId }` can arrive as an object, a number, `undefined`, or a `$ne` injection probe — exactly like an HTTP request body. Authenticating at the handshake answers *who*; every event still has to answer *may they*.
+
+### Leaving the old room
+
+Switching from Ada's chat to Grace's must leave the first room, or the socket keeps receiving Ada's typing and message events forever — a slow leak of both bandwidth and privacy.
+
+```js
+const previous = socket.data.conversationRoom;
+if (previous) socket.leave(previous);
+socket.join(room);
+socket.data.conversationRoom = room;
+```
+
+`socket.data` doubles as per-connection state here. The alternative is iterating `socket.rooms` — a `Set` containing `socket.id`, `user:<id>` and any conversation room — and leaving anything prefixed `conv:`. Tracking the one you set is simpler and doesn't depend on a naming convention.
+
+### The ack contract
+
+```js
+return ack?.({ ok: true, room });
+```
+
+Optional call, because the client may emit without a callback and `undefined()` would throw inside the handler. Returning `{ ok, error }` instead of silently ignoring a bad join is what lets the UI say *why* nothing happened.
+
 ### `socket.to(...)` vs `io.to(...)`
 
 The classic trap. In a chat room, when A sends a message:
@@ -307,6 +367,18 @@ JWTs can't be revoked. The lookup catches deleted, banned or changed accounts, a
 
 **Q: How do you send a message to one user who has three tabs open?**
 Join every connection to a per-user room (`user:<id>`) at connect time, then `io.to("user:<id>").emit(...)`. Don't map user ids to socket ids — `socket.id` changes on every reconnect.
+
+**Q: Two users open the same 1-to-1 chat from opposite sides. How do they end up in the same room?**
+Derive the room name from both ids, sorted: `conv:${[a,b].sort().join(":")}`. Order-independent, so both sides compute the same string with no lookup. For group chats this breaks down — use a `Conversation` document with a participants array.
+
+**Q: A client emits `conversation:join` with a room name. What's wrong?**
+Everything. Rooms carry no permissions — joining one *is* being authorised to read it. Accepting a client-supplied room name lets anyone into any conversation. The client sends the peer id; the server builds the room from the authenticated user plus that peer.
+
+**Q: You authenticate at the handshake. Why validate inside each event?**
+The handshake answers *who*, not *what they may do*. A connected user is still not allowed to join an arbitrary conversation or post anywhere they like. Authentication is per connection; authorisation is per event — and event payloads are untrusted input like any request body.
+
+**Q: What happens if you don't leave the previous room when switching chats?**
+The socket accumulates rooms and keeps receiving events from every conversation it ever opened — wasted bandwidth and a privacy leak after the user has moved on. Track the current room in `socket.data` and `leave()` it before joining the next.
 
 **Q: Difference between `socket.to(room)` and `io.to(room)`?**
 `socket.to` excludes the sender; `io.to` includes everyone. Wrong choice = duplicate or missing messages for the sender.

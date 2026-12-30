@@ -1,9 +1,8 @@
 import { Server } from "socket.io";
 import { env } from "../config/env.js";
 import { authenticateSocket } from "./authenticate.js";
-
-/** Every connection belonging to one person: phone, laptop, three tabs. */
-export const userRoom = (userId) => `user:${userId}`;
+import { registerConversationHandlers } from "./handler/conversation.js";
+import { userRoom } from "./rooms.js";
 
 export function createSocketServer(httpServer) {
   const io = new Server(httpServer, {
@@ -21,6 +20,10 @@ export function createSocketServer(httpServer) {
 
     // Delivering to this room reaches every device the user has open.
     socket.join(userRoom(user.id));
+
+    // One register* function per feature area, so this file stays a table
+    // of contents as messages, typing and presence arrive.
+    registerConversationHandlers(io, socket);
 
     console.log(`[socket] connected @${user.username} (${socket.id})`);
 
