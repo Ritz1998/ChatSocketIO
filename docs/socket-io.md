@@ -304,6 +304,100 @@ Log these — they are the first clue when "users randomly go offline":
 
 ---
 
+## 5b. Rate limiting a socket
+
+**`express-rate-limit` never sees socket traffic.** One handshake, then thousands of events down the same connection — HTTP middleware runs once, at the handshake, and never again. Every socket app needs its own limiter, and most don't have one.
+
+**Two limits, because they defend against different things:**
+
+| | Counts | Defends against |
+|---|---|---|
+| Token bucket | **Every** emit, valid or not | Floods of rejected payloads still costing database lookups |
+| Minimum interval | Accepted messages only | Message spam from a legitimate client |
+
+The naive single-counter version — "update `lastMessageAt` after a successful send" — has a hole: a client flooding with **invalid** payloads never updates the timestamp, so it's never throttled. A valid-looking but non-existent `peerId` passes every free check and hits `findById` every time. Measured before the fix: 40 emits, 40 lookups. After: 20 served, 20 rejected by the bucket.
+
+```js
+const BUCKET_SIZE = 20;        // burst allowance
+const REFILL_PER_SECOND = 5;   // sustained rate
+
+export function consumeToken(socket) {
+  const now = Date.now();
+  const refill = ((now - (socket.data.bucketAt ?? now)) / 1000) * REFILL_PER_SECOND;
+  const tokens = Math.min(BUCKET_SIZE, (socket.data.tokens ?? BUCKET_SIZE) + refill);
+  socket.data.bucketAt = now;
+  if (tokens < 1) { socket.data.tokens = tokens; return false; }
+  socket.data.tokens = tokens - 1;
+  return true;
+}
+```
+
+**Why a bucket, not another fixed interval.** A flat "one emit per 250ms" breaks normal use — clients legitimately emit `conversation:join` then `message:send` back to back. A bucket permits bursts while capping the sustained rate, which matches how people actually use chat: quiet, then a flurry.
+
+**Refill from elapsed time, not a timer.** No `setInterval` per socket, nothing to clean up on disconnect — the counters live in `socket.data` and die with the connection.
+
+**Keep the two counters independent.** A rejected payload consumes a bucket token but must **not** consume the message quota, or a user fixing a typo and resending immediately gets told to slow down.
+
+## 5c. The client side
+
+### One socket for the whole app
+
+```ts
+let socket: Socket | null = null
+export function getSocket() {
+  if (socket) return socket
+  socket = io(API_BASE, { withCredentials: true })
+  return socket
+}
+```
+
+A module singleton, deliberately outside React. A socket in `useState` or created per route reconnects on every navigation — full handshake, re-auth, re-join — and misses the events that arrive while the user is on a different screen (the inbox events a sidebar needs for unread badges).
+
+**`withCredentials: true`** is what sends the httpOnly cookie with a cross-origin handshake. Without it the server sees an anonymous caller. The server half is `cors: { origin, credentials: true }` — both are required.
+
+### Sockets outlive the session
+
+Authentication happens **once**, at the handshake. Nothing re-validates it afterwards, so clearing the cookie does not close the connection — sign out, sign in as someone else, and the new user inherits a socket still identified as the previous one.
+
+```ts
+export function disconnectSocket() {
+  socket?.disconnect()
+  socket = null      // the next getSocket() handshakes with the new cookie
+}
+```
+
+This is also why short JWT lifetimes help less than people assume: they bound how long a *new* connection can be opened, not how long an existing one lives. Revoking mid-connection needs an explicit server-side `socket.disconnect()` for that user's room.
+
+### Re-join on every reconnect
+
+Rooms are **per connection**. After a dropped network the client has a new connection that has joined nothing, so it silently receives nothing while looking perfectly healthy.
+
+```ts
+if (socket.connected) join()
+socket.on("connect", join)   // runs again after every reconnect
+```
+
+Probably the most common socket bug in production apps.
+
+### Optimistic send and the duplicate problem
+
+The sender receives their own message twice — once as the ack, once as the `io.to(room)` broadcast. Plus an optimistic row rendered before either arrives. Three copies of one message to reconcile.
+
+**Dedupe with a ref, not with state:**
+
+```ts
+const seenIds = useRef(new Set(initial.map((m) => m.id)))
+
+if (seenIds.current.has(message.id)) return
+seenIds.current.add(message.id)
+```
+
+A `setState` updater only sees what has been *queued* so far. Two listeners firing in the same tick both check a snapshot without the other's write, and both append. A ref is written synchronously, so the first handler to see an id owns it.
+
+Why two listeners exist at all in dev: Fast Refresh re-evaluates the module, the singleton resets to `null`, a new socket is created — and the **previous** socket stays connected with the previous component's handler attached. A dev-only ghost, but the same race occurs in production with two components listening.
+
+**Remove listeners by reference**, never `socket.off("message:new")` with no handler — the socket is shared, and that unsubscribes every other screen too.
+
 ## 6. Namespaces vs rooms
 
 | | Namespace | Room |
@@ -397,6 +491,21 @@ Acknowledgement callbacks — pass a function as the last `emit` argument, call 
 
 **Q: How do you handle messages missed while disconnected?**
 Either `connectionStateRecovery` (buffers a short window and restores rooms), or on reconnect fetch anything newer than the last message id you hold, over REST. The second is reliable across restarts and deploys; the first is zero-effort for brief network blips.
+
+**Q: How do you rate limit a WebSocket connection?**
+Not with your HTTP rate limiter — it runs once at the handshake and never sees the events. Use two per-socket counters: a token bucket on *every* emit (so floods of invalid payloads can't cost database lookups), plus a minimum interval between *accepted* messages. Keep them separate, or a rejected message burns the user's send quota. Store both in `socket.data` so they die with the connection.
+
+**Q: The sender sees their own message twice. Why, and how do you fix it?**
+With `io.to(room)` the sender is in the room, so they get the broadcast *and* the ack — plus whatever optimistic row the UI rendered. Reconcile on the server id, and hold the set of seen ids in a ref rather than state: a `setState` updater only sees queued writes, so two handlers firing in the same tick both append. Alternatively use `socket.to(room)` and rely solely on the ack for the sender — either is fine, but the choice must be deliberate.
+
+**Q: What happens to an open socket when the user signs out?**
+Nothing, unless you act. Auth is checked once at the handshake and never re-validated, so the connection stays authorised as the old user. Disconnect explicitly on the client and drop the singleton; to revoke server-side, disconnect that user's room.
+
+**Q: Why re-join rooms on `connect` rather than once on mount?**
+Rooms are per connection. After a reconnect the client belongs to nothing, so it receives no messages while appearing connected.
+
+**Q: Where do you store per-connection state?**
+`socket.data` — the socket equivalent of `req.user`. It holds the authenticated user, the current conversation room, and rate-limit counters, and is garbage-collected with the connection. Never a module-level `Map` keyed by `socket.id`: ids change on every reconnect, and the map leaks across a cluster.
 
 **Q: Security concerns specific to sockets?**
 Authenticate at the handshake, not per event. Authorize *per event* too — a connected user is not automatically allowed to post into any conversation; check membership server-side. Validate payloads (an event body is user input exactly like a request body). Cap `maxHttpBufferSize`. Rate-limit emits — HTTP rate limiters don't see socket traffic.

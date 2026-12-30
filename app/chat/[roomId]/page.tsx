@@ -4,6 +4,7 @@ import { ArrowLeft } from "lucide-react"
 
 import { Conversation } from "@/components/chat/conversation"
 import { ApiError } from "@/lib/api/server"
+import { fetchMessages } from "@/lib/api/messages"
 import { fetchMe, fetchUser } from "@/lib/api/users"
 
 export default async function RoomPage({
@@ -15,10 +16,16 @@ export default async function RoomPage({
 
   let user
   let me
+  let history
 
   try {
-    // Both requests go out together rather than one after the other.
-    ;[user, me] = await Promise.all([fetchUser(roomId), fetchMe()])
+    // Three independent requests go out together rather than one after
+    // the other — the component needs all of them before it can render.
+    ;[user, me, history] = await Promise.all([
+      fetchUser(roomId),
+      fetchMe(),
+      fetchMessages(roomId),
+    ])
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.status === 401) redirect("/sign-in")
@@ -51,7 +58,14 @@ export default async function RoomPage({
         </span>
       </header>
 
-      <Conversation me={me} peer={user} />
+      {/* key resets the component's state when the room changes, instead of
+          an effect syncing the history prop into state. */}
+      <Conversation
+        key={roomId}
+        me={me}
+        peer={user}
+        initialMessages={history.messages}
+      />
     </div>
   )
 }

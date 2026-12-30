@@ -2,6 +2,7 @@ import { Server } from "socket.io";
 import { env } from "../config/env.js";
 import { authenticateSocket } from "./authenticate.js";
 import { registerConversationHandlers } from "./handler/conversation.js";
+import { registerMessageHandlers } from "./handler/message.js";
 import { userRoom } from "./rooms.js";
 
 export function createSocketServer(httpServer) {
@@ -24,6 +25,7 @@ export function createSocketServer(httpServer) {
     // One register* function per feature area, so this file stays a table
     // of contents as messages, typing and presence arrive.
     registerConversationHandlers(io, socket);
+    registerMessageHandlers(io, socket);
 
     console.log(`[socket] connected @${user.username} (${socket.id})`);
 

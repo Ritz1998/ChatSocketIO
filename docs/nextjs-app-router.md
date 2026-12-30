@@ -313,6 +313,42 @@ throw error
 
 ---
 
+## 9b. State, refs, and resetting on prop change
+
+Two patterns that came out of wiring the chat UI, both common interview ground.
+
+### Resetting state when a prop changes — use `key`, not an effect
+
+```tsx
+useEffect(() => { setMessages(initial) }, [initial])   // ✗ anti-pattern
+```
+
+React's own lint rule rejects this (`react-hooks/set-state-in-effect`): it renders once with stale data, then immediately again — a cascading render — and the intermediate frame is visible. The idiomatic fix is to let the identity of the component change:
+
+```tsx
+<Conversation key={roomId} initialMessages={history} />
+```
+
+A new `key` unmounts and remounts the component, so `useState(initialMessages)` simply initialises with the new value. No sync code, no stale window. **"How do you reset state when a prop changes?" → change the key.**
+
+### Use a ref when correctness depends on *between* renders
+
+```ts
+const seenIds = useRef(new Set())
+if (seenIds.current.has(id)) return
+seenIds.current.add(id)
+```
+
+A `setState` updater sees only the writes queued so far. Two event handlers firing in the same tick each check a snapshot that lacks the other's write — so both append, and a state-based duplicate check silently fails. A ref is read and written synchronously.
+
+Rule of thumb: **state for what you render, refs for what you need to be true immediately.** Deduplication, in-flight request tracking, "has this already run", and any value read inside an event handler that can fire twice before React commits.
+
+### Client singletons and Fast Refresh
+
+A module-level singleton (a socket, a cache, an analytics client) is re-evaluated by Fast Refresh when its module changes. The variable resets, a new instance is created — and the **old** one may still be alive with handlers attached from the previous component instance. Symptoms appear only in dev and vanish after a hard refresh.
+
+Two defences: make the effect's cleanup remove listeners **by reference**, and make the logic idempotent (dedupe by server id) so a ghost listener can't corrupt state.
+
 ## 10. Metadata
 
 ```tsx
@@ -373,6 +409,15 @@ Server Component output is cached on the client. After the session changes, that
 
 **Q: How do you protect a route?**
 Decide the screen server-side (`cookies()` + `redirect`), handle 401s from your API in the page, and enforce the actual rule in the API. Frontend checks are UX only — a forged cookie passes them.
+
+**Q: How do you reset a component's state when a prop changes?**
+Give it a `key` that changes with the prop. Remounting re-initialises `useState` cleanly. Syncing the prop into state with an effect causes a cascading render and is flagged by React's own lint rule.
+
+**Q: When would you use a ref instead of state?**
+When the value must be correct between renders, not just during them — deduplication sets, in-flight flags, "already handled" markers. A `setState` updater only sees queued writes, so two handlers in the same tick can both miss each other's update; a ref is written synchronously. State is for what you render.
+
+**Q: Why does something work after a hard refresh but misbehave during development?**
+Fast Refresh re-evaluates changed modules. Module-level singletons reset while the previous instance may still be alive with listeners attached, so you get two subscribers for one logical client. Clean up listeners by reference and keep handlers idempotent.
 
 **Q: How do you avoid layout shift when content loads?**
 Skeletons matching the real geometry exactly — same height, gap, padding, element sizes. Keep the skeleton beside the component it mirrors so the two can't drift apart.

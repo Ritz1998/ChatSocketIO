@@ -7,6 +7,7 @@ import { LogOut } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { signOut } from "@/lib/api/auth"
+import { disconnectSocket } from "@/lib/socket"
 
 export function SignOutButton({
   className,
@@ -29,6 +30,10 @@ export function SignOutButton({
       // the transition, and a stuck spinner would greet the next sign-in.
       setPending(false)
     }
+
+    // The socket authenticated with the old cookie and outlives navigation,
+    // so it must be dropped explicitly or the next user inherits it.
+    disconnectSocket()
 
     // refresh() drops the cached Server Component output rendered while the
     // session existed; replace() keeps /chat out of the back button.
