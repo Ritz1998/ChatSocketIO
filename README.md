@@ -34,3 +34,18 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+
+
+//env for refer
+
+PORT=4000
+NODE_ENV=development
+# Comma-separated list of origins allowed to call the API / open a socket
+CORS_ORIGIN=http://localhost:3000
+
+MONGODB_URI=mongodb://localhost:27017/chatsocketio
+
+# 64-char random string. Rotating it invalidates every issued token.
+JWT_SECRET=eyqhOQsFCjXuURX1muoInT2J-RHfFWl9R0PkHpIBs8bgDUA5RNoOu5YbaU6Xfo7B
+JWT_EXPIRES_IN=7d
